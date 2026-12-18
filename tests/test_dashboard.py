@@ -198,6 +198,19 @@ class TestDashboardStats:
 
     async def test_dashboard_stats_empty(self, app_client):
         """Dashboard stats with no products or sales."""
+        # Clean up any products from previous tests
+        from app.core.database import SessionLocal
+        from app.modules.products.models.product import Product
+        from app.modules.sales.models.sale import Sale
+        from app.modules.sales.models.sale_item import SaleItem
+        from sqlalchemy import delete
+
+        async with SessionLocal() as session:
+            await session.execute(delete(SaleItem))
+            await session.execute(delete(Sale))
+            await session.execute(delete(Product))
+            await session.commit()
+
         admin_token, _ = await seed_admin_and_employee(app_client)
 
         resp = await app_client.get(

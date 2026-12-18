@@ -6,7 +6,7 @@ interface.
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 class LLMClient(ABC):
@@ -19,17 +19,21 @@ class LLMClient(ABC):
         model: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 1000,
-    ) -> str:
-        """Send a chat completion request and return the assistant's response text.
+        tools: Optional[List[Dict]] = None,
+    ) -> Dict[str, Any]:
+        """Send a chat completion request.
 
         Args:
             messages: List of message dicts with "role" and "content" keys.
             model: Model name to use (overrides default if provided).
             temperature: Sampling temperature (0.0 to 2.0).
             max_tokens: Maximum tokens in the response.
+            tools: Optional list of tool definitions for tool calling.
 
         Returns:
-            The assistant's response text.
+            Dict with either:
+                - {"type": "text", "content": str}
+                - {"type": "tool_calls", "tool_calls": [{"id": str, "name": str, "arguments": str}]}
 
         Raises:
             LLMError: If the provider returns an error.
@@ -58,7 +62,15 @@ class GroqClient(LLMClient):
         model: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 1000,
-    ) -> str:
+        tools: Optional[List[Dict]] = None,
+    ) -> Dict[str, Any]:
+        """Send a chat completion request with optional tool calling.
+
+        Returns:
+            Dict with either:
+                - {"type": "text", "content": str}
+                - {"type": "tool_calls", "tool_calls": [{"id": str, "name": str, "arguments": str}]}
+        """
         import httpx
 
         url = f"{self.base_url}/chat/completions"
@@ -66,12 +78,15 @@ class GroqClient(LLMClient):
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        payload = {
+        payload: Dict[str, Any] = {
             "model": model or self.model,
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
 
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(url, headers=headers, json=payload)
@@ -89,7 +104,21 @@ class GroqClient(LLMClient):
             )
 
         data = response.json()
-        return data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]["message"]
+
+        result: Dict[str, Any] = {"type": "text", "content": choice.get("content", "") or ""}
+        if choice.get("tool_calls"):
+            result["type"] = "tool_calls"
+            result["tool_calls"] = [
+                {
+                    "id": tc["id"],
+                    "name": tc["function"]["name"],
+                    "arguments": tc["function"]["arguments"],
+                }
+                for tc in choice["tool_calls"]
+            ]
+
+        return result
 
 
 class LLMError(Exception):

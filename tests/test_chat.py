@@ -21,6 +21,8 @@ Never uses the development DATABASE_URL.
 """
 
 import time
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -66,6 +68,49 @@ async def login_and_get_token(app_client, email: str, password: str) -> str:
     return login_resp.json()["access_token"]
 
 
+async def seed_admin_and_employee(app_client):
+    """Create an admin and an employee user, return their tokens."""
+    admin_email = unique_email("admin")
+    emp_email = unique_email("emp")
+
+    from app.core.database import SessionLocal
+    from app.core.security import hash_password
+    from app.modules.auth.repositories.user_repository import UserRepository
+
+    async with SessionLocal() as session:
+        repo = UserRepository(session=session)
+        role = await repo.get_role_by_name("admin")
+        user = await repo.create(admin_email, hash_password("AdminPass123!"), role.id)
+        await session.commit()
+
+        role = await repo.get_role_by_name("employee")
+        user = await repo.create(emp_email, hash_password("EmpPass123!"), role.id)
+        await session.commit()
+
+    admin_token = await login_and_get_token(app_client, admin_email, "AdminPass123!")
+    emp_token = await login_and_get_token(app_client, emp_email, "EmpPass123!")
+
+    return admin_token, emp_token
+
+
+async def create_product_via_api(app_client, token, name, category, price, stock, min_stock_level=0):
+    """Helper to create a product via API using admin token."""
+    resp = await app_client.post(
+        "/api/v1/products",
+        json={
+            "name": name,
+            "category": category,
+            "purchase_price": str(price - Decimal("10")),
+            "selling_price": str(price),
+            "available_quantity": stock,
+            "min_stock_level": min_stock_level,
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 201, f"Product creation failed: {resp.text}"
+    return resp.json()
+
+
 class FakeLLMClient:
     """Mock LLM client for testing.
 
@@ -76,6 +121,7 @@ class FakeLLMClient:
         self.response_text = response_text
         self.call_count = 0
         self.last_messages = None
+        self.last_tools = None
 
     async def chat_completion(
         self,
@@ -83,10 +129,12 @@ class FakeLLMClient:
         model=None,
         temperature=0.7,
         max_tokens=1000,
+        tools=None,
     ):
         self.call_count += 1
         self.last_messages = messages
-        return self.response_text
+        self.last_tools = tools
+        return {"type": "text", "content": self.response_text}
 
 
 class FailingLLMClient:
@@ -98,6 +146,7 @@ class FailingLLMClient:
         model=None,
         temperature=0.7,
         max_tokens=1000,
+        tools=None,
     ):
         raise ConnectionError("Connection refused")
 
@@ -111,6 +160,7 @@ class TimeoutLLMClient:
         model=None,
         temperature=0.7,
         max_tokens=1000,
+        tools=None,
     ):
         raise TimeoutError("Request timed out")
 
@@ -127,6 +177,7 @@ class RateLimitLLMClient:
         model=None,
         temperature=0.7,
         max_tokens=1000,
+        tools=None,
     ):
         raise self.RateLimitError("Rate limit exceeded")
 
@@ -140,6 +191,7 @@ class UnexpectedErrorLLMClient:
         model=None,
         temperature=0.7,
         max_tokens=1000,
+        tools=None,
     ):
         raise ValueError("Unexpected provider error")
 
@@ -414,3 +466,371 @@ class TestChatAuth:
             headers={"Authorization": "Bearer invalid-token"},
         )
         assert resp.status_code == 401
+
+
+# ============================================================================
+# Tool Calling Tests
+# ============================================================================
+
+class ToolCallingLLMClient:
+    """Mock LLM that returns a tool call for get_product_stock."""
+
+    def __init__(self, tool_name: str, tool_arguments: dict, final_response: str = "Here is the information you requested."):
+        self.response_text = final_response
+        self.call_count = 0
+        self.last_messages = None
+        self.tool_name = tool_name
+        self.tool_arguments = tool_arguments
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        self.call_count += 1
+        self.last_messages = messages
+        self.last_tools = tools
+
+        # First call: return tool call; second call: return final answer
+        if self.call_count == 1:
+            return {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "name": self.tool_name,
+                        "arguments": self.tool_arguments,
+                    }
+                ],
+            }
+        return {"type": "text", "content": self.response_text}
+
+
+class MultiToolCallingLLMClient:
+    """Mock LLM that returns multiple tool calls in one response."""
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        self.call_count = getattr(self, "call_count", 0) + 1
+        if self.call_count == 1:
+            return {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "name": "get_product_stock",
+                        "arguments": '{"product_name": "Rice"}',
+                    },
+                    {
+                        "id": "call_2",
+                        "name": "get_low_stock_products",
+                        "arguments": "{}",
+                    },
+                ],
+            }
+        return {"type": "text", "content": "Here is the combined information."}
+
+
+class InvalidToolNameLLMClient:
+    """Mock LLM that calls a non-existent tool."""
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        return {
+            "type": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "name": "nonexistent_tool",
+                    "arguments": "{}",
+                }
+            ],
+        }
+
+
+class InvalidToolArgsLLMClient:
+    """Mock LLM that calls a tool with invalid JSON arguments."""
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        return {
+            "type": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "name": "get_product_stock",
+                    "arguments": "not valid json",
+                }
+            ],
+        }
+
+
+class ToolFailureLLMClient:
+    """Mock LLM that calls a tool that will fail execution."""
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        return {
+            "type": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "name": "get_product_stock",
+                    "arguments": '{"product_name": "nonexistent_product_xyz"}',
+                }
+            ],
+        }
+
+
+class MaxRoundsLLMClient:
+    """Mock LLM that always requests tool calls (to test max rounds)."""
+
+    async def chat_completion(
+        self,
+        messages,
+        model=None,
+        temperature=0.7,
+        max_tokens=1000,
+        tools=None,
+    ):
+        return {
+            "type": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "name": "get_product_stock",
+                    "arguments": '{"product_name": "Rice"}',
+                }
+            ],
+        }
+
+
+class TestChatToolCalling:
+    """Tool calling tests for the AI assistant."""
+
+    async def _make_client_with_llm(self, llm_client):
+        """Create a test client with a custom LLM client dependency override."""
+        from tests.auth_test_routes import router as test_auth_router
+
+        app = create_app()
+        app.include_router(test_auth_router, prefix="/api/v1/auth")
+        app.dependency_overrides[get_llm_client] = lambda: llm_client
+        transport = ASGITransport(app=app)
+        return AsyncClient(transport=transport, base_url="http://testserver")
+
+    async def test_product_stock_tool(self, app_client):
+        """LLM calls get_product_stock tool and returns result."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        # First create a product via API
+        await app_client.post(
+            "/api/v1/products",
+            json={
+                "name": "Basmati Rice",
+                "category": "Rice",
+                "purchase_price": "50.00",
+                "selling_price": "80.00",
+                "available_quantity": 25,
+                "min_stock_level": 10,
+            },
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        async with await self._make_client_with_llm(
+            ToolCallingLLMClient(
+                tool_name="get_product_stock",
+                tool_arguments='{"product_name": "Basmati Rice"}',
+                final_response="There are 25 packets of Basmati Rice available.",
+            )
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "How much Basmati Rice do I have?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        assert "25" in data["message"]
+
+    async def test_low_stock_tool(self, app_client):
+        """LLM calls get_low_stock_products tool."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        # Create a low stock product
+        await create_product_via_api(
+            app_client, admin_token, "Sugar Test", "Grains", Decimal("40.00"), 3, min_stock_level=10
+        )
+
+        async with await self._make_client_with_llm(
+            ToolCallingLLMClient(
+                tool_name="get_low_stock_products",
+                tool_arguments="{}",
+                final_response="You have 1 product with low stock: Sugar (3 packets).",
+            )
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "What products have low stock?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        assert "Sugar" in data["message"]
+
+    async def test_sales_total_today_tool(self, app_client):
+        """LLM calls get_sales_total for today."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            ToolCallingLLMClient(
+                tool_name="get_sales_total",
+                tool_arguments='{"period": "today"}',
+                final_response="Your total sales today are ৳500.00 from 2 sales.",
+            )
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "What were my total sales today?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        assert "500.00" in data["message"]
+
+    async def test_sales_total_month_tool(self, app_client):
+        """LLM calls get_sales_total for this month."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            ToolCallingLLMClient(
+                tool_name="get_sales_total",
+                tool_arguments='{"period": "this_month"}',
+                final_response="Your total sales this month are ৳15000.00 from 45 sales.",
+            )
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "What were my total sales this month?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        assert "15000.00" in data["message"]
+
+    async def test_search_products_tool(self, app_client):
+        """LLM calls search_products tool."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        await create_product_via_api(
+            app_client, admin_token, "Basmati Rice Test", "Rice", Decimal("100.00"), 50
+        )
+
+        async with await self._make_client_with_llm(
+            ToolCallingLLMClient(
+                tool_name="search_products",
+                tool_arguments='{"query": "Basmati"}',
+                final_response="I found Basmati Rice with 50 packets available.",
+            )
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "Do you have Basmati Rice?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        assert "Basmati Rice" in data["message"]
+
+    async def test_invalid_tool_name(self, app_client):
+        """LLM calls a non-existent tool returns 503."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            InvalidToolNameLLMClient()
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "Do something"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 503
+        data = resp.json()
+        assert data["error"]["code"] == "tool_error"
+
+    async def test_invalid_tool_arguments(self, app_client):
+        """LLM calls tool with invalid JSON arguments returns 503."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            InvalidToolArgsLLMClient()
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "Look up rice stock"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 503
+
+    async def test_tool_execution_failure(self, app_client):
+        """Tool that fails execution returns 503."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            ToolFailureLLMClient()
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "Look up nonexistent product"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 503
+
+    async def test_max_tool_rounds(self, app_client):
+        """LLM keeps calling tools - max rounds reached returns answer."""
+        admin_token, _ = await seed_admin_and_employee(app_client)
+
+        async with await self._make_client_with_llm(
+            MaxRoundsLLMClient()
+        ) as ac:
+            resp = await ac.post(
+                "/api/v1/chat",
+                json={"messages": [{"role": "user", "content": "How much rice do I have?"}]},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "message" in data
+        # Should get a fallback message after max rounds
+        assert "request" in data["message"].lower()

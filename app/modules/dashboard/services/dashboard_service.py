@@ -225,7 +225,7 @@ class DashboardService:
         ]
 
     async def get_sales_total_by_date_range(
-        self, start_date: date, end_date: date
+        self, start_date: date | None = None, end_date: date | None = None
     ) -> dict:
         """Return total sales amount and number of sales within a date range.
 
@@ -238,6 +238,13 @@ class DashboardService:
 
         Raises Conflict if start_date > end_date.
         """
+        now_dhaka = datetime.now(DHAKA_TZ)
+
+        if start_date is None:
+            start_date = now_dhaka.date()
+        if end_date is None:
+            end_date = now_dhaka.date()
+
         if start_date > end_date:
             raise Conflict(
                 message="start_date must be on or before end_date"
