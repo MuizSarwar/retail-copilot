@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     # LLM (required)
     groq_api_key: str
     groq_model: str = "openai/gpt-oss-20b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
 
     # Embedding service
     embedding_service_url: str = "http://embedding:8001/embed"

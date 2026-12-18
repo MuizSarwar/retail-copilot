@@ -1,8 +1,7 @@
-"""Chat controller router placeholder.
+"""Chat controller router.
 
-Real chat routes will be implemented in Parts 12-13 (LLM chat and tool calling).
+Routes are defined in chat_controller.py and included directly
+in app/api/v1/router.py with the /chat prefix.
 """
 
-from fastapi import APIRouter
-
-router = APIRouter()
+from app.modules.chat.controllers.chat_controller import router
