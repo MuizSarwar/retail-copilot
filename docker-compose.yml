@@ -18,5 +18,25 @@ services:
       timeout: 5s
       retries: 10
 
+  embedding:
+    build:
+      context: ./embedding
+      dockerfile: Dockerfile
+    container_name: retail-copilot-embedding
+    environment:
+      MODEL_NAME: sentence-transformers/all-MiniLM-L6-v2
+      EMBEDDING_DIMENSION: 384
+    ports:
+      - "8001:8001"
+    volumes:
+      - embedding-cache:/root/.cache/huggingface
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8001/health || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
 volumes:
   retail-copilot-postgres-data:
+  retail-copilot-uploads:
+  embedding-cache:

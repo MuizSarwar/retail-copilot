@@ -1,8 +1,7 @@
-"""Documents controller router placeholder.
+"""Document controller router.
 
-Real document upload/list/delete routes will be implemented in Part 14-15 (RAG).
+Routes are defined in document_controller.py and included directly
+in app/api/v1/router.py with the /documents prefix.
 """
 
-from fastapi import APIRouter
-
-router = APIRouter()
+from app.modules.documents.controllers.document_controller import router
