@@ -1,8 +1,7 @@
-"""Stock increase controller router placeholder.
+"""Stock increase controller router.
 
-Real stock increase routes will be implemented in Part 10.
+Routes are defined in stock_increase_controller.py and included directly
+in app/api/v1/router.py with the /stock-increase prefix.
 """
 
-from fastapi import APIRouter
-
-router = APIRouter()
+from app.modules.stock_increase.controllers.stock_increase_controller import router

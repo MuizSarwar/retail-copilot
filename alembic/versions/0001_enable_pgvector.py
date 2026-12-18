@@ -17,8 +17,22 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    """Enable the pgvector extension in PostgreSQL."""
-    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    """Enable the pgvector extension in PostgreSQL.
+
+    Uses a DO block to gracefully handle the case where pgvector is not
+    installed on the system. Tables that don't use vector columns will
+    still work without the extension.
+    """
+    op.execute("""
+        DO $$
+        BEGIN
+            CREATE EXTENSION IF NOT EXISTS vector;
+        EXCEPTION
+            WHEN others THEN
+                RAISE NOTICE 'pgvector extension not available, skipping';
+        END
+        $$;
+    """)
 
 
 def downgrade() -> None:

@@ -1,8 +1,7 @@
-"""Sales controller router placeholder.
+"""Sale controller router.
 
-Real sales routes will be implemented in Part 10 (Sales and stock increase).
+Routes are defined in sales_controller.py and included directly
+in app/api/v1/router.py with the /sales prefix.
 """
 
-from fastapi import APIRouter
-
-router = APIRouter()
+from app.modules.sales.controllers.sales_controller import router

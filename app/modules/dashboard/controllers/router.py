@@ -1,8 +1,7 @@
-"""Dashboard controller router placeholder.
+"""Dashboard controller router.
 
-Real dashboard routes will be implemented in Part 11 (Dashboard and reporting).
+Routes are defined in dashboard_controller.py and included directly
+in app/api/v1/router.py with the /dashboard prefix.
 """
 
-from fastapi import APIRouter
-
-router = APIRouter()
+from app.modules.dashboard.controllers.dashboard_controller import router
